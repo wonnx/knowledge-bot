@@ -1,0 +1,71 @@
+"""FastAPI application entrypoint.
+
+Initializes the FastAPI app with lifespan management, CORS middleware,
+health check endpoint, and API router registration.
+"""
+
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api import admin, chat, search, sources
+from app.core.config import settings
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Manage application startup and shutdown lifecycle.
+
+    Performs initialization on startup (database connections, service clients)
+    and cleanup on shutdown.
+
+    Args:
+        app: The FastAPI application instance.
+
+    Yields:
+        None after startup initialization completes.
+    """
+    # Startup
+    # TODO: Initialize database connection pool
+    # TODO: Initialize Redis client
+    # TODO: Initialize Qdrant client
+    yield
+    # Shutdown
+    # TODO: Close database connection pool
+    # TODO: Close Redis client
+    # TODO: Close Qdrant client
+
+
+app = FastAPI(
+    title=settings.app_name,
+    description="Internal knowledge base RAG chatbot API",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+# CORS middleware - allow all origins for development
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Register API routers
+app.include_router(chat.router, prefix="/api")
+app.include_router(search.router, prefix="/api")
+app.include_router(sources.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
+
+
+@app.get("/health")
+async def health_check() -> dict:
+    """Check application health status.
+
+    Returns:
+        Dictionary with status and application name.
+    """
+    return {"status": "ok", "app": settings.app_name}

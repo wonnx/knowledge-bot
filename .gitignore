@@ -33,6 +33,9 @@ docker-compose.override.yml
 # Qdrant local data
 qdrant_data/
 
+# Linter
+.ruff_cache/
+
 # Test
 .coverage
 htmlcov/
