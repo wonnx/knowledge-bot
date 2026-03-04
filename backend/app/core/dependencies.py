@@ -1,30 +1,37 @@
 """FastAPI dependency injection functions.
 
-Provides placeholder dependencies for database sessions, current user,
-and service instances. Full implementations will be added in later steps.
+Provides dependencies for database sessions, current user authentication,
+and role-based access control.
 """
 
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import decode_access_token
+from app.db import async_session_factory
 
 security = HTTPBearer(auto_error=False)
 
 
-async def get_db() -> AsyncGenerator[None, None]:
-    """Provide a database session.
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
+    """Provide an async database session.
 
-    Yields a placeholder database session. Will be replaced with a real
-    SQLAlchemy AsyncSession once the database layer is implemented.
+    Yields an AsyncSession that is automatically committed on success
+    or rolled back on error, then closed.
 
     Yields:
-        Database session (placeholder - currently None).
+        An async SQLAlchemy session.
     """
-    # TODO: Replace with real SQLAlchemy AsyncSession
-    yield None
+    async with async_session_factory() as session:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
 
 
 async def get_current_user(
