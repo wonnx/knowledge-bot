@@ -1,0 +1,43 @@
+# Knowledge Bot Configuration
+# Copy to config.yaml and modify as needed
+
+rag:
+  # Number of documents to retrieve per search
+  top_k: 5
+  # Chunking settings
+  chunk_size: 1000
+  chunk_overlap: 200
+
+llm:
+  provider: anthropic
+  model: claude-sonnet-4-20250514
+  max_tokens: 4096
+  temperature: 0.1
+
+embedding:
+  provider: openai
+  model: text-embedding-3-small
+
+sources:
+  confluence:
+    enabled: true
+    spaces: []          # e.g., ["DEV", "PM"]
+    sync_interval: "1h"
+
+  jira:
+    enabled: false
+    projects: []        # e.g., ["DT", "PROJ"]
+    sync_interval: "30m"
+
+  slack:
+    enabled: false
+    channels: []        # e.g., ["general", "dev"]
+    sync_interval: "1h"
+
+  github:
+    enabled: false
+    repos: []           # e.g., ["org/repo"]
+    include_issues: true
+    include_prs: true
+    include_readme: true
+    sync_interval: "2h"
