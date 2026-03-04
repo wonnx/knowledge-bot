@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, chat, search, sources
+from app.api import admin, auth, chat, search, sources
 from app.core.config import settings
 
 
@@ -55,6 +55,7 @@ app.add_middleware(
 )
 
 # Register API routers
+app.include_router(auth.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(search.router, prefix="/api")
 app.include_router(sources.router, prefix="/api")
