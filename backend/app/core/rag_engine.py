@@ -2,8 +2,11 @@
 
 Ties together vector search, prompt construction, and LLM generation
 to answer user questions based on retrieved document context.
+
+Enhanced with multi-query retrieval and RRF score fusion for better recall.
 """
 
+import json
 import logging
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
@@ -17,14 +20,40 @@ from app.services.vector_store import SearchResult, VectorStoreService
 logger = logging.getLogger(__name__)
 
 # Default system prompt for the knowledge assistant
-SYSTEM_PROMPT = (
-    "You are a helpful knowledge assistant. Answer based on the provided context. "
-    "Cite sources when possible. If the context does not contain enough information "
-    "to answer the question, say so clearly rather than making up an answer."
-)
+SYSTEM_PROMPT = """You are an internal knowledge assistant for the company.
+Your job is to answer questions accurately based on the retrieved context documents.
+
+## Rules
+- Answer in the same language as the user's question.
+- Base your answer ONLY on the provided context. Do NOT make up information.
+- Synthesize information from multiple sources into a coherent answer.
+- When citing sources, use the document title or URL — never say "Document 1" or refer to internal labels.
+- If the context lacks enough information, say so honestly.
+- Use clear formatting: headings, bullet points, or numbered lists when appropriate.
+- Be concise but thorough. Provide actionable details when available.
+"""
+
+# Prompt for generating multiple search queries from a user question
+_QUERY_EXPANSION_PROMPT = """Given the user's question, generate 3 different search queries that would help find relevant documents in a company knowledge base (Confluence, Jira, Slack, GitHub).
+
+Each query should approach the question from a different angle:
+1. A direct rephrasing of the question
+2. A query focusing on key technical terms or project names
+3. A broader query that captures related context
+
+User question: {question}
+
+Respond with a JSON array of 3 strings, nothing else. Example:
+["query 1", "query 2", "query 3"]"""
 
 # Default collection names to search across
 DEFAULT_COLLECTIONS = ["confluence", "jira", "slack", "github"]
+
+# Number of results to fetch per query per collection before fusion
+_RETRIEVAL_LIMIT_PER_QUERY = 20
+
+# RRF constant (standard value from the original RRF paper)
+_RRF_K = 60
 
 
 @dataclass
@@ -69,23 +98,23 @@ def _format_context(results: list[SearchResult]) -> str:
         results: List of search results from the vector store.
 
     Returns:
-        Formatted context string with numbered documents.
+        Formatted context string.
     """
     if not results:
         return "No relevant documents found."
 
     sections: list[str] = []
-    for i, result in enumerate(results, 1):
+    for result in results:
         payload = result.payload
         title = payload.get("title", "Untitled")
         source_type = payload.get("source_type", "unknown")
         url = payload.get("url", "")
         content = payload.get("content", "")
 
-        section = f"[Document {i}]\nTitle: {title}\nSource: {source_type}\n"
+        header = f"**{title}** ({source_type})"
         if url:
-            section += f"URL: {url}\n"
-        section += f"Content:\n{content}"
+            header += f"\n{url}"
+        section = f"{header}\n{content}"
         sections.append(section)
 
     return "\n\n---\n\n".join(sections)
@@ -136,6 +165,48 @@ def _extract_source_references(results: list[SearchResult]) -> list[SourceRefere
     return references
 
 
+def _rrf_fuse(
+    ranked_lists: list[list[SearchResult]],
+    k: int = _RRF_K,
+) -> list[SearchResult]:
+    """Fuse multiple ranked lists using Reciprocal Rank Fusion.
+
+    RRF assigns each result a score of 1/(k + rank) for each list it
+    appears in, then sums scores across lists. This produces a robust
+    combined ranking even when individual scores aren't comparable.
+
+    Args:
+        ranked_lists: List of ranked search result lists.
+        k: RRF constant (default 60).
+
+    Returns:
+        Fused list of SearchResult sorted by combined RRF score.
+    """
+    scores: dict[str, float] = {}
+    best_result: dict[str, SearchResult] = {}
+
+    for ranked_list in ranked_lists:
+        for rank, result in enumerate(ranked_list):
+            doc_id = result.id
+            rrf_score = 1.0 / (k + rank + 1)
+            scores[doc_id] = scores.get(doc_id, 0.0) + rrf_score
+
+            # Keep the result with the highest original score
+            if doc_id not in best_result or result.score > best_result[doc_id].score:
+                best_result[doc_id] = result
+
+    # Sort by fused score descending
+    sorted_ids = sorted(scores, key=lambda d: scores[d], reverse=True)
+    return [
+        SearchResult(
+            id=doc_id,
+            score=scores[doc_id],
+            payload=best_result[doc_id].payload,
+        )
+        for doc_id in sorted_ids
+    ]
+
+
 def _build_messages(
     question: str,
     context: str,
@@ -170,17 +241,20 @@ def _build_messages(
 
 
 class RAGEngine:
-    """Core RAG pipeline that ties together vector search, prompt construction, and LLM.
+    """Core RAG pipeline with multi-query retrieval and RRF score fusion.
 
-    Orchestrates the full flow: embed the question, search for relevant documents,
-    construct a prompt with context, and generate an answer via the LLM service.
+    Pipeline:
+    1. Expand the user question into multiple search queries via LLM
+    2. Embed each query and search the vector store
+    3. Fuse results using Reciprocal Rank Fusion (RRF)
+    4. Format top results as context and generate the answer
 
     Attributes:
         vector_store: Service for vector similarity search.
         llm: Service for LLM text generation.
         embedder: Service for generating text embeddings.
         cache: Service for caching results.
-        top_k: Number of documents to retrieve per search.
+        top_k: Number of final documents to pass to the LLM.
         collections: List of collection names to search across.
     """
 
@@ -197,12 +271,10 @@ class RAGEngine:
 
         Args:
             vector_store: Vector store service for document retrieval.
-                Defaults to a new mock instance.
-            llm: LLM service for text generation. Defaults to a new mock instance.
+            llm: LLM service for text generation.
             embedder: Document embedder for query embedding.
-                Defaults to a new instance.
-            cache: Cache service for result caching. Defaults to a new mock instance.
-            top_k: Number of documents to retrieve per search.
+            cache: Cache service for result caching.
+            top_k: Number of documents to pass to the LLM.
                 Defaults to settings.rag_top_k.
             collections: List of collection names to search across.
                 Defaults to DEFAULT_COLLECTIONS.
@@ -214,55 +286,129 @@ class RAGEngine:
         self.top_k = top_k if top_k is not None else settings.rag_top_k
         self.collections = collections or list(DEFAULT_COLLECTIONS)
 
+    async def _expand_query(self, question: str) -> list[str]:
+        """Use the LLM to generate multiple search queries from the question.
+
+        Args:
+            question: The user's original question.
+
+        Returns:
+            List of search queries (always includes the original question).
+        """
+        queries = [question]
+
+        try:
+            prompt = _QUERY_EXPANSION_PROMPT.format(question=question)
+            response = await self.llm.chat(
+                [ChatMessage(role="user", content=prompt)],
+                system_prompt="You generate search queries. Respond only with a JSON array.",
+            )
+
+            if isinstance(response, LLMResponse):
+                text = response.content.strip()
+                # Extract JSON array from response
+                start = text.find("[")
+                end = text.rfind("]") + 1
+                if start >= 0 and end > start:
+                    expanded = json.loads(text[start:end])
+                    if isinstance(expanded, list):
+                        queries.extend(str(q) for q in expanded if q)
+                        logger.info(
+                            "Expanded query into %d search queries", len(queries)
+                        )
+        except Exception as e:
+            logger.warning("Query expansion failed, using original query: %s", e)
+
+        return queries
+
+    async def _search_single_query(
+        self,
+        query_vector: list[float],
+        target_collections: list[str],
+        limit: int,
+    ) -> list[SearchResult]:
+        """Search all target collections with a single query vector.
+
+        Args:
+            query_vector: The embedding vector to search with.
+            target_collections: Collections to search.
+            limit: Max results per collection.
+
+        Returns:
+            Aggregated search results.
+        """
+        results: list[SearchResult] = []
+        for collection in target_collections:
+            try:
+                if not await self.vector_store.collection_exists(collection):
+                    continue
+                hits = await self.vector_store.search(
+                    collection=collection,
+                    query_vector=query_vector,
+                    limit=limit,
+                )
+                results.extend(hits)
+            except Exception as e:
+                logger.warning("Error searching collection '%s': %s", collection, e)
+        # Sort by score descending
+        results.sort(key=lambda r: r.score, reverse=True)
+        return results
+
     async def _retrieve(
         self,
         question: str,
         source_filter: str | None = None,
     ) -> list[SearchResult]:
-        """Embed the question and search the vector store for relevant documents.
+        """Multi-query retrieval with RRF fusion.
 
-        Searches across all configured collections (or a single filtered one)
-        and returns aggregated results sorted by relevance.
+        1. Expand the question into multiple search queries
+        2. Embed and search each query
+        3. Fuse results using RRF
+        4. Return top_k results
 
         Args:
             question: The user's question to search for.
-            source_filter: Optional source type to restrict search to
-                (e.g., "confluence", "jira").
+            source_filter: Optional source type to restrict search.
 
         Returns:
-            List of SearchResult objects sorted by descending similarity score.
+            List of SearchResult objects sorted by RRF fused score.
         """
-        # Step 1: Embed the question
-        query_vector = await self.embedder.embed_single(question)
-
-        # Step 2: Determine which collections to search
+        # Determine target collections
         if source_filter:
             target_collections = [source_filter]
         else:
             target_collections = self.collections
 
-        # Step 3: Search each collection and aggregate results
-        all_results: list[SearchResult] = []
-        for collection in target_collections:
-            try:
-                if not await self.vector_store.collection_exists(collection):
-                    logger.debug(
-                        "Collection '%s' does not exist, skipping.", collection
-                    )
-                    continue
+        # Step 1: Expand query
+        queries = await self._expand_query(question)
 
-                results = await self.vector_store.search(
-                    collection=collection,
-                    query_vector=query_vector,
-                    limit=self.top_k,
-                )
-                all_results.extend(results)
-            except Exception as e:
-                logger.warning("Error searching collection '%s': %s", collection, e)
+        # Step 2: Embed all queries
+        query_vectors: list[list[float]] = []
+        for q in queries:
+            vec = await self.embedder.embed_single(q)
+            query_vectors.append(vec)
 
-        # Sort aggregated results by score descending and take top_k
-        all_results.sort(key=lambda r: r.score, reverse=True)
-        return all_results[: self.top_k]
+        # Step 3: Search with each query vector
+        ranked_lists: list[list[SearchResult]] = []
+        for vec in query_vectors:
+            results = await self._search_single_query(
+                query_vector=vec,
+                target_collections=target_collections,
+                limit=_RETRIEVAL_LIMIT_PER_QUERY,
+            )
+            ranked_lists.append(results)
+
+        # Step 4: Fuse with RRF
+        fused = _rrf_fuse(ranked_lists)
+
+        logger.info(
+            "Multi-query retrieval: %d queries, %d unique results, returning top %d",
+            len(queries),
+            len(fused),
+            self.top_k,
+        )
+
+        return fused[: self.top_k]
 
     async def answer(
         self,
@@ -273,21 +419,14 @@ class RAGEngine:
     ) -> RAGResponse | AsyncGenerator[str, None]:
         """Answer a question using the RAG pipeline.
 
-        Embeds the question, retrieves relevant documents from the vector store,
-        constructs a prompt with context and conversation history, and generates
-        an answer via the LLM.
-
         Args:
             question: The user's question.
-            conversation_history: Optional list of previous messages for
-                follow-up support. Each dict has "role" and "content" keys.
-            source_filter: Optional source type to restrict search scope
-                (e.g., "confluence", "jira").
+            conversation_history: Optional list of previous messages.
+            source_filter: Optional source type to restrict search scope.
             stream: If True, return an async generator that yields answer chunks.
 
         Returns:
-            RAGResponse if stream=False, or async generator of string chunks
-            if stream=True.
+            RAGResponse if stream=False, or async generator if stream=True.
         """
         logger.info(
             "RAG answer: question=%r, source_filter=%s, stream=%s",
@@ -363,10 +502,6 @@ class RAGEngine:
         source_filter: str | None = None,
     ) -> tuple[AsyncGenerator[str, None], list[SourceReference]]:
         """Answer a question with streaming response and source references.
-
-        Similar to answer() but returns the streaming generator and source
-        references separately, so the caller can process chunks as they arrive
-        and then display sources after streaming is complete.
 
         Args:
             question: The user's question.

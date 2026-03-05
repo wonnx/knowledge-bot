@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     github_token: str = ""
 
     # RAG settings (can be overridden by config.yaml)
-    rag_top_k: int = Field(default=5)
+    rag_top_k: int = Field(default=15)
     rag_chunk_size: int = Field(default=1000)
     rag_chunk_overlap: int = Field(default=200)
 

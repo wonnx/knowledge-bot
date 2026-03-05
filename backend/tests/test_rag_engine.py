@@ -526,13 +526,10 @@ class TestPromptConstruction:
 
         context = _format_context(results)
 
-        assert "[Document 1]" in context
-        assert "[Document 2]" in context
-        assert "FastAPI Guide" in context
-        assert "PostgreSQL Docs" in context
+        assert "**FastAPI Guide** (confluence)" in context
+        assert "**PostgreSQL Docs** (confluence)" in context
         assert "FastAPI is a modern web framework." in context
         assert "PostgreSQL is a database." in context
-        assert "confluence" in context
         assert "https://wiki.example.com/fastapi" in context
 
     def test_format_context_empty_results(self) -> None:
@@ -777,7 +774,7 @@ class TestRAGEngineConfiguration:
     def test_default_top_k(self) -> None:
         """RAG engine should use settings.rag_top_k by default."""
         engine = RAGEngine()
-        assert engine.top_k == 5  # Default from settings
+        assert engine.top_k == 15  # Default from settings
 
     def test_custom_top_k(self) -> None:
         """RAG engine should accept custom top_k."""
