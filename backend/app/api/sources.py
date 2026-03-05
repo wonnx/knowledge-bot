@@ -5,10 +5,12 @@ Provides CRUD operations for managing external data sources
 All endpoints require admin role.
 """
 
+import asyncio
+import logging
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +24,9 @@ from app.core.dependencies import get_db, require_admin
 from app.models.source import DataSource, SourceType
 from app.models.sync_log import SyncLog, SyncStatus
 from app.models.user import User
+from tasks.sync import sync_source
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/sources", tags=["sources"])
 
@@ -220,16 +225,18 @@ async def delete_source(
 @router.post("/{source_id}/sync", response_model=SyncTriggerResponse)
 async def trigger_sync(
     source_id: uuid.UUID,
+    full: bool = Query(default=False, description="Full sync (ignore last_synced_at)"),
     admin_user: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> SyncTriggerResponse:
     """Trigger manual synchronization for a data source.
 
     Creates a sync log entry with RUNNING status and initiates
-    the sync process. In production, this would dispatch a Celery task.
+    the sync process as a background task.
 
     Args:
         source_id: Unique identifier of the data source.
+        full: If True, perform a full sync ignoring last_synced_at.
         admin_user: The authenticated admin user.
         db: Async database session.
 
@@ -258,25 +265,64 @@ async def trigger_sync(
     await db.flush()
     await db.refresh(sync_log)
 
-    # In production, dispatch Celery task:
-    # from tasks.sync import sync_source
-    # await sync_source(
-    #     source_id=str(source.id),
-    #     source_type=source.source_type,
-    #     config=source.config,
-    #     last_synced_at=source.last_synced_at.isoformat()
-    #         if source.last_synced_at else None,
-    # )
+    sync_log_id = sync_log.id
+    source_name = source.name
+    source_id_str = str(source.id)
+    source_type = source.source_type
+    source_config = source.config or {}
+    last_synced = (
+        None if full
+        else (source.last_synced_at.isoformat() if source.last_synced_at else None)
+    )
 
-    # For mock: immediately mark as completed
-    sync_log.status = SyncStatus.COMPLETED
-    sync_log.finished_at = datetime.now(timezone.utc)
-    sync_log.documents_count = 0
-    await db.flush()
+    # Run sync in background so API returns immediately
+    async def _run_sync() -> None:
+        from app.db import async_session_factory
 
-    # Update source's last_synced_at
-    source.last_synced_at = datetime.now(timezone.utc)
-    await db.flush()
+        try:
+            result = await sync_source(
+                source_id=source_id_str,
+                source_type=source_type,
+                config=source_config,
+                last_synced_at=last_synced,
+            )
+
+            async with async_session_factory() as session:
+                async with session.begin():
+                    log = await session.get(SyncLog, sync_log_id)
+                    src = await session.get(DataSource, uuid.UUID(source_id_str))
+                    if log:
+                        log.status = (
+                            SyncStatus.COMPLETED
+                            if result.get("status") == "completed"
+                            else SyncStatus.FAILED
+                        )
+                        log.finished_at = datetime.now(timezone.utc)
+                        log.documents_count = result.get("documents_count", 0)
+                        log.error = result.get("error")
+                    if src:
+                        src.last_synced_at = datetime.now(timezone.utc)
+
+            logger.info(
+                "Background sync done for '%s': %s (docs=%d)",
+                source_name,
+                result.get("status"),
+                result.get("documents_count", 0),
+            )
+        except Exception as e:
+            logger.error("Background sync failed for '%s': %s", source_name, e)
+            try:
+                async with async_session_factory() as session:
+                    async with session.begin():
+                        log = await session.get(SyncLog, sync_log_id)
+                        if log:
+                            log.status = SyncStatus.FAILED
+                            log.finished_at = datetime.now(timezone.utc)
+                            log.error = str(e)
+            except Exception:
+                logger.error("Failed to update sync log after error")
+
+    asyncio.create_task(_run_sync())
 
     return SyncTriggerResponse(
         message=f"Sync triggered for source '{source.name}'",

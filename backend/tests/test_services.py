@@ -105,8 +105,9 @@ class TestLLMService:
     def test_missing_api_key_raises(self) -> None:
         """LLM service should raise ValueError when no API key is set."""
         with patch.object(settings, "anthropic_api_key", ""):
-            with pytest.raises(ValueError, match="API key"):
-                LLMService()
+            with patch.object(settings, "openai_api_key", ""):
+                with pytest.raises(ValueError, match="API key"):
+                    LLMService()
 
     @pytest.mark.asyncio
     async def test_multiple_messages_in_conversation(self, llm: LLMService) -> None:

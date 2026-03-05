@@ -77,16 +77,6 @@ class GitHubIngester(BaseIngester):
             logger.warning("GitHub token not configured, skipping.")
             return []
 
-        if not self.repo_names:
-            logger.warning("No GitHub repositories configured, skipping.")
-            return []
-
-        logger.info(
-            "Fetching GitHub content (repos=%s, since=%s)",
-            self.repo_names,
-            since,
-        )
-
         documents: list[Document] = []
         headers = {
             "Authorization": f"token {self._token}",
@@ -94,7 +84,21 @@ class GitHubIngester(BaseIngester):
         }
 
         async with httpx.AsyncClient(timeout=30.0) as client:
-            for repo_name in self.repo_names:
+            # Auto-discover repos if none specified
+            repo_names = self.repo_names or await self._discover_repos(
+                client, headers
+            )
+            if not repo_names:
+                logger.warning("No GitHub repositories found, skipping.")
+                return []
+
+            logger.info(
+                "Fetching GitHub content (repos=%d, since=%s)",
+                len(repo_names),
+                since,
+            )
+
+            for repo_name in repo_names:
                 # Fetch README
                 readme_doc = await self._fetch_readme(
                     client, headers, repo_name
@@ -213,6 +217,45 @@ class GitHubIngester(BaseIngester):
             page += 1
 
         return documents
+
+    async def _discover_repos(
+        self,
+        client: httpx.AsyncClient,
+        headers: dict[str, str],
+    ) -> list[str]:
+        """Auto-discover accessible repositories."""
+        repos: list[str] = []
+        page = 1
+
+        while True:
+            resp = await client.get(
+                f"{GITHUB_API_BASE}/user/repos",
+                headers=headers,
+                params={
+                    "per_page": 100,
+                    "page": page,
+                    "sort": "updated",
+                    "type": "all",
+                },
+            )
+            if resp.status_code != 200:
+                logger.warning(
+                    "Failed to discover GitHub repos: %s", resp.status_code
+                )
+                break
+
+            data = resp.json()
+            if not data:
+                break
+
+            repos.extend(r["full_name"] for r in data)
+
+            if len(data) < 100:
+                break
+            page += 1
+
+        logger.info("Auto-discovered %d GitHub repositories", len(repos))
+        return repos
 
     async def get_last_sync_cursor(self) -> str | None:
         """Return the last sync cursor for GitHub.

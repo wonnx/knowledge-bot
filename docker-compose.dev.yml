@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   postgres:
     image: postgres:16-alpine
@@ -16,6 +14,8 @@ services:
     image: redis:7-alpine
     ports:
       - "6379:6379"
+    profiles:
+      - with-redis  # Skip if Redis is already running externally
 
   qdrant:
     image: qdrant/qdrant:latest

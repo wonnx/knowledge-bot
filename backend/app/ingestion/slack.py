@@ -75,16 +75,6 @@ class SlackIngester(BaseIngester):
             logger.warning("Slack bot token not configured, skipping.")
             return []
 
-        if not self.channel_ids:
-            logger.warning("No Slack channel IDs configured, skipping.")
-            return []
-
-        logger.info(
-            "Fetching Slack messages (channels=%s, since=%s)",
-            self.channel_ids,
-            since,
-        )
-
         documents: list[Document] = []
         headers = {"Authorization": f"Bearer {self._bot_token}"}
 
@@ -103,7 +93,19 @@ class SlackIngester(BaseIngester):
                 client, headers
             )
 
-            for channel_id in self.channel_ids:
+            # Auto-discover all channels if none specified
+            channel_ids = self.channel_ids or list(channel_names.keys())
+            if not channel_ids:
+                logger.warning("No Slack channels found, skipping.")
+                return []
+
+            logger.info(
+                "Fetching Slack messages (channels=%d, since=%s)",
+                len(channel_ids),
+                since,
+            )
+
+            for channel_id in channel_ids:
                 channel_docs = await self._fetch_channel_messages(
                     client, headers, channel_id, oldest, channel_names
                 )
@@ -118,19 +120,72 @@ class SlackIngester(BaseIngester):
         client: httpx.AsyncClient,
         headers: dict[str, str],
     ) -> dict[str, str]:
-        """Fetch channel ID to name mapping."""
+        """Fetch channel ID to name mapping for channels the bot belongs to.
+
+        Uses users.conversations to get only channels where the bot
+        is a member, ensuring we can actually read their history.
+        """
         names: dict[str, str] = {}
-        resp = await client.get(
-            f"{SLACK_API_BASE}/conversations.list",
-            headers=headers,
-            params={"types": "public_channel,private_channel", "limit": 200},
-        )
-        if resp.status_code == 200:
+        cursor = None
+
+        while True:
+            params: dict[str, str | int] = {
+                "types": "public_channel,private_channel",
+                "limit": 200,
+            }
+            if cursor:
+                params["cursor"] = cursor
+
+            resp = await client.get(
+                f"{SLACK_API_BASE}/users.conversations",
+                headers=headers,
+                params=params,
+            )
+            if resp.status_code != 200:
+                break
             data = resp.json()
-            if data.get("ok"):
-                for ch in data.get("channels", []):
-                    names[ch["id"]] = ch.get("name", ch["id"])
+            if not data.get("ok"):
+                logger.warning(
+                    "Slack users.conversations error: %s",
+                    data.get("error", "unknown"),
+                )
+                break
+            for ch in data.get("channels", []):
+                names[ch["id"]] = ch.get("name", ch["id"])
+
+            cursor = (
+                data.get("response_metadata", {}).get("next_cursor")
+            )
+            if not cursor:
+                break
+
+        logger.info(
+            "Bot is a member of %d Slack channels", len(names)
+        )
         return names
+
+    async def _join_channel(
+        self,
+        client: httpx.AsyncClient,
+        headers: dict[str, str],
+        channel_id: str,
+    ) -> bool:
+        """Attempt to join a channel so the bot can read messages."""
+        resp = await client.post(
+            f"{SLACK_API_BASE}/conversations.join",
+            headers=headers,
+            json={"channel": channel_id},
+        )
+        data = resp.json()
+        if data.get("ok"):
+            logger.info("Bot joined channel %s", channel_id)
+            return True
+        logger.debug(
+            "Could not join channel %s: %s",
+            channel_id,
+            data.get("error", "unknown"),
+        )
+        return False
 
     async def _fetch_channel_messages(
         self,
@@ -144,6 +199,7 @@ class SlackIngester(BaseIngester):
         documents: list[Document] = []
         cursor = None
         channel_name = channel_names.get(channel_id, channel_id)
+        joined_retry = False
 
         while True:
             params: dict[str, str | int] = {
@@ -163,10 +219,17 @@ class SlackIngester(BaseIngester):
             data = resp.json()
 
             if not data.get("ok"):
+                error = data.get("error", "unknown")
+                if error == "not_in_channel" and not joined_retry:
+                    joined_retry = True
+                    if await self._join_channel(
+                        client, headers, channel_id
+                    ):
+                        continue  # Retry once after joining
                 logger.warning(
                     "Slack API error for channel %s: %s",
                     channel_id,
-                    data.get("error", "unknown"),
+                    error,
                 )
                 break
 

@@ -40,3 +40,4 @@ qdrant_data/
 .coverage
 htmlcov/
 .pytest_cache/
+scripts/

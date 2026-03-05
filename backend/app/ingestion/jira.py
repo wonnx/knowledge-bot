@@ -71,6 +71,8 @@ class JiraIngester(BaseIngester):
     ) -> list[Document]:
         """Fetch issues from Jira via REST API.
 
+        Uses the POST /rest/api/3/search/jql endpoint (Jira Cloud 2024+).
+
         Args:
             since: ISO 8601 timestamp for incremental sync.
 
@@ -81,40 +83,52 @@ class JiraIngester(BaseIngester):
             logger.warning("Jira credentials not configured, skipping.")
             return []
 
-        logger.info(
-            "Fetching Jira issues (base_url=%s, since=%s, projects=%s)",
-            self.base_url,
-            since,
-            self.project_keys,
-        )
-
-        # Build JQL query
-        jql_parts: list[str] = []
-        if self.project_keys:
-            keys = ", ".join(f'"{k}"' for k in self.project_keys)
-            jql_parts.append(f"project in ({keys})")
-        if since:
-            jql_parts.append(f'updated >= "{since[:10]}"')
-
-        jql = " AND ".join(jql_parts) if jql_parts else "ORDER BY updated DESC"
-
         documents: list[Document] = []
         auth = httpx.BasicAuth(self._username, self._api_token)
-        start_at = 0
-        max_results = 50
 
         async with httpx.AsyncClient(timeout=30.0) as client:
-            while True:
-                params = {
-                    "jql": jql,
-                    "startAt": start_at,
-                    "maxResults": max_results,
-                    "fields": "summary,description,status,assignee,"
-                    "reporter,updated,project,issuetype",
-                }
+            # Auto-discover projects if none specified
+            project_keys = self.project_keys or await self._get_project_keys(
+                client, auth
+            )
+            if not project_keys:
+                logger.warning("No Jira projects found, skipping.")
+                return []
 
-                url = f"{self.base_url}/rest/api/3/search"
-                resp = await client.get(url, auth=auth, params=params)
+            logger.info(
+                "Fetching Jira issues (base_url=%s, since=%s, projects=%s)",
+                self.base_url,
+                since,
+                project_keys,
+            )
+
+            # Build JQL query — project keys must be quoted
+            keys = ", ".join(f'"{k}"' for k in project_keys)
+            jql_parts: list[str] = [f"project in ({keys})"]
+            if since:
+                jql_parts.append(f'updated >= "{since[:10]}"')
+            jql = " AND ".join(jql_parts) + " ORDER BY updated DESC"
+
+            max_results = 50
+            next_page_token: str | None = None
+
+            while True:
+                body: dict = {
+                    "jql": jql,
+                    "maxResults": max_results,
+                    "fields": [
+                        "summary", "description", "status",
+                        "assignee", "reporter", "updated",
+                        "project", "issuetype",
+                    ],
+                }
+                if next_page_token:
+                    body["nextPageToken"] = next_page_token
+
+                url = f"{self.base_url}/rest/api/3/search/jql"
+                resp = await client.post(
+                    url, auth=auth, json=body,
+                )
                 resp.raise_for_status()
                 data = resp.json()
 
@@ -170,14 +184,48 @@ class JiraIngester(BaseIngester):
                     )
                     documents.append(doc)
 
-                total = data.get("total", 0)
-                start_at += len(issues)
-                if start_at >= total:
+                next_page_token = data.get("nextPageToken")
+                if not next_page_token:
                     break
 
         self._last_sync_cursor = datetime.now(timezone.utc).isoformat()
         logger.info("Fetched %d Jira issues", len(documents))
         return documents
+
+    async def _get_project_keys(
+        self,
+        client: httpx.AsyncClient,
+        auth: httpx.BasicAuth,
+    ) -> list[str]:
+        """Auto-discover all accessible Jira project keys."""
+        keys: list[str] = []
+        start_at = 0
+
+        while True:
+            resp = await client.get(
+                f"{self.base_url}/rest/api/3/project/search",
+                auth=auth,
+                params={"maxResults": 50, "startAt": start_at},
+            )
+            if resp.status_code != 200:
+                logger.warning(
+                    "Failed to discover Jira projects: %s", resp.status_code
+                )
+                break
+
+            data = resp.json()
+            projects = data.get("values", [])
+            if not projects:
+                break
+
+            keys.extend(p["key"] for p in projects)
+
+            if data.get("isLast", True):
+                break
+            start_at += len(projects)
+
+        logger.info("Auto-discovered %d Jira projects: %s", len(keys), keys)
+        return keys
 
     def _extract_adf_text(self, adf: dict) -> str:
         """Recursively extract plain text from Atlassian Document Format.

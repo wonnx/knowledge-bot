@@ -131,7 +131,7 @@ class ConfluenceIngester(BaseIngester):
         auth: httpx.BasicAuth,
     ) -> list[str]:
         """Fetch all space keys from Confluence."""
-        url = f"{self.base_url}/wiki/rest/api/space"
+        url = f"{self.base_url}/rest/api/space"
         resp = await client.get(url, auth=auth, params={"limit": 100})
         resp.raise_for_status()
         data = resp.json()
@@ -157,7 +157,7 @@ class ConfluenceIngester(BaseIngester):
                 "start": start,
             }
 
-            url = f"{self.base_url}/wiki/rest/api/content"
+            url = f"{self.base_url}/rest/api/content"
             resp = await client.get(url, auth=auth, params=params)
             resp.raise_for_status()
             data = resp.json()
