@@ -9,8 +9,8 @@ rag:
   chunk_overlap: 200
 
 llm:
-  provider: anthropic
-  model: claude-sonnet-4-20250514
+  provider: openai           # "anthropic" (Claude) or "openai" (GPT)
+  model: gpt-4o              # auto-detected if empty: claude-sonnet-4-20250514 / gpt-4o
   max_tokens: 4096
   temperature: 0.1
 

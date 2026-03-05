@@ -116,7 +116,8 @@ class Settings(BaseSettings):
     rag_chunk_overlap: int = Field(default=200)
 
     # LLM settings
-    llm_model: str = "claude-sonnet-4-20250514"
+    llm_provider: str = "anthropic"  # "anthropic" or "openai"
+    llm_model: str = ""  # Auto-detected based on provider if empty
     llm_max_tokens: int = 4096
     llm_temperature: float = 0.1
 
@@ -144,6 +145,8 @@ def get_settings() -> Settings:
         if "chunk_overlap" in rag:
             yaml_overrides["rag_chunk_overlap"] = rag["chunk_overlap"]
     if llm := yaml_config.get("llm"):
+        if "provider" in llm:
+            yaml_overrides["llm_provider"] = llm["provider"]
         if "model" in llm:
             yaml_overrides["llm_model"] = llm["model"]
         if "max_tokens" in llm:

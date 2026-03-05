@@ -31,6 +31,7 @@ export interface ChatRequest {
   question: string;
   source_filter?: string | null;
   conversation_id?: string | null;
+  model_id?: string | null;
 }
 
 export interface SourceReference {
@@ -93,6 +94,7 @@ export interface SSEDoneEvent {
   type: "done";
   conversation_id: string;
   message_id: string;
+  model?: string;
 }
 
 export interface SSEErrorEvent {
@@ -179,6 +181,22 @@ export interface SyncLog {
 export interface SyncLogListResponse {
   sync_logs: SyncLog[];
   total: number;
+}
+
+// =============================================================================
+// Model Types
+// =============================================================================
+
+export interface ModelInfo {
+  id: string;
+  provider: string;
+  display_name: string;
+  available: boolean;
+}
+
+export interface ModelsResponse {
+  models: ModelInfo[];
+  default_model_id: string;
 }
 
 export interface Stats {

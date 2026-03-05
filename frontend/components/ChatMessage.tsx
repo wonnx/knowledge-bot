@@ -16,6 +16,7 @@ interface ChatMessageProps {
   content: string;
   sources?: SourceReference[];
   isStreaming?: boolean;
+  model?: string;
 }
 
 export default function ChatMessage({
@@ -23,6 +24,7 @@ export default function ChatMessage({
   content,
   sources,
   isStreaming = false,
+  model,
 }: ChatMessageProps) {
   const isUser = role === "user";
 
@@ -45,6 +47,11 @@ export default function ChatMessage({
           <span className="text-xs text-gray-500">
             {isUser ? "You" : "Assistant"}
           </span>
+          {!isUser && model && (
+            <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-400">
+              {model}
+            </span>
+          )}
         </div>
 
         {/* Message bubble */}

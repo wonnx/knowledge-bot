@@ -18,8 +18,9 @@ import {
   consumeChatStream,
   getChatHistory,
   getConversation,
+  getModels,
 } from "@/lib/api";
-import type { ConversationSummary, SourceReference } from "@/types";
+import type { ConversationSummary, ModelInfo, SourceReference } from "@/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 interface DisplayMessage {
@@ -28,7 +29,10 @@ interface DisplayMessage {
   content: string;
   sources?: SourceReference[];
   isStreaming?: boolean;
+  model?: string;
 }
+
+const MODEL_STORAGE_KEY = "kb_selected_model";
 
 const SOURCE_FILTERS = [
   { value: "", label: "All Sources" },
@@ -46,6 +50,8 @@ export default function ChatPage() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [historySidebarOpen, setHistorySidebarOpen] = useState(false);
+  const [availableModels, setAvailableModels] = useState<ModelInfo[]>([]);
+  const [selectedModel, setSelectedModel] = useState<string>("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -68,6 +74,23 @@ export default function ChatPage() {
     loadHistory();
   }, [loadHistory]);
 
+  // Load available models on mount
+  useEffect(() => {
+    async function loadModels() {
+      try {
+        const data = await getModels();
+        setAvailableModels(data.models);
+        const stored = localStorage.getItem(MODEL_STORAGE_KEY);
+        const validStored =
+          stored && data.models.some((m) => m.id === stored && m.available);
+        setSelectedModel(validStored ? stored : data.default_model_id);
+      } catch {
+        // Models endpoint unavailable — fall back to server default
+      }
+    }
+    loadModels();
+  }, []);
+
   // Load a specific conversation
   async function handleLoadConversation(id: string) {
     try {
@@ -79,6 +102,7 @@ export default function ChatPage() {
           role: msg.role,
           content: msg.content,
           sources: (msg.metadata as { sources?: SourceReference[] })?.sources,
+          model: (msg.metadata as { model?: string })?.model,
         }))
       );
       setHistorySidebarOpen(false);
@@ -130,6 +154,7 @@ export default function ChatPage() {
         question,
         source_filter: sourceFilter || null,
         conversation_id: conversationId,
+        model_id: selectedModel || null,
       });
 
       let sources: SourceReference[] = [];
@@ -160,7 +185,7 @@ export default function ChatPage() {
             setMessages((prev) =>
               prev.map((msg) =>
                 msg.id === assistantId
-                  ? { ...msg, isStreaming: false }
+                  ? { ...msg, isStreaming: false, model: event.model }
                   : msg
               )
             );
@@ -294,6 +319,29 @@ export default function ChatPage() {
                     </option>
                   ))}
                 </select>
+
+                {/* Model selector */}
+                {availableModels.length > 0 && (
+                  <select
+                    value={selectedModel}
+                    onChange={(e) => {
+                      setSelectedModel(e.target.value);
+                      localStorage.setItem(MODEL_STORAGE_KEY, e.target.value);
+                    }}
+                    className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm text-gray-700 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    {availableModels.map((model) => (
+                      <option
+                        key={model.id}
+                        value={model.id}
+                        disabled={!model.available}
+                      >
+                        {model.display_name}
+                        {!model.available ? " (unavailable)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               <button
@@ -353,6 +401,7 @@ export default function ChatPage() {
                       content={msg.content}
                       sources={msg.sources}
                       isStreaming={msg.isStreaming}
+                      model={msg.model}
                     />
                   ))}
                   <div ref={messagesEndRef} />

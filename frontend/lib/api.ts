@@ -10,6 +10,7 @@ import type {
   ChatRequest,
   ConversationDetail,
   ConversationListResponse,
+  ModelsResponse,
   SearchResponse,
   Source,
   SSEEvent,
@@ -217,6 +218,20 @@ export async function loginWithGoogle(
   const data: TokenResponse = await response.json();
   setTokens(data.access_token, data.refresh_token);
   return data;
+}
+
+// =============================================================================
+// Models API
+// =============================================================================
+
+/**
+ * Fetch available LLM models from the server.
+ */
+export async function getModels(): Promise<ModelsResponse> {
+  const response = await fetch(`${API_BASE_URL}/api/models`);
+  if (!response.ok)
+    throw new Error(`Failed to fetch models: ${response.status}`);
+  return response.json();
 }
 
 // =============================================================================

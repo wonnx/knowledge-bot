@@ -72,6 +72,13 @@ class ChatRequest(BaseModel):
     conversation_id: uuid.UUID | None = Field(
         default=None, description="Existing conversation ID for follow-up questions"
     )
+    model_id: str | None = Field(
+        default=None,
+        description=(
+            "LLM model ID (e.g., 'claude-sonnet-4-20250514', 'gpt-4o'). "
+            "Uses server default if not provided."
+        ),
+    )
 
 
 class SourceReferenceResponse(BaseModel):
@@ -347,3 +354,36 @@ class StatsResponse(BaseModel):
     total_messages: int = 0
     total_sources: int = 0
     total_sync_logs: int = 0
+
+
+# =============================================================================
+# Models Schemas
+# =============================================================================
+
+
+class ModelInfo(BaseModel):
+    """Information about an available LLM model.
+
+    Attributes:
+        id: Model identifier string.
+        provider: LLM provider ('anthropic' or 'openai').
+        display_name: Human-readable model name for the UI.
+        available: Whether the API key for this model is configured.
+    """
+
+    id: str
+    provider: str
+    display_name: str
+    available: bool
+
+
+class ModelsResponse(BaseModel):
+    """Response from the models listing endpoint.
+
+    Attributes:
+        models: List of supported models with availability.
+        default_model_id: The server's default model ID.
+    """
+
+    models: list[ModelInfo]
+    default_model_id: str
