@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.models import MODEL_TO_PROVIDER
 from app.api.schemas import (
     ChatRequest,
     ConversationDetailResponse,
@@ -20,12 +21,54 @@ from app.api.schemas import (
     ConversationSummaryResponse,
     MessageResponse,
 )
+from app.core.config import settings
 from app.core.dependencies import get_current_user, get_db
 from app.core.rag_engine import RAGEngine
 from app.models.conversation import Conversation, Message, MessageRole
 from app.models.user import User
+from app.services.llm import LLMService
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+def _resolve_llm_service(model_id: str | None) -> LLMService:
+    """Create an LLMService for the requested model.
+
+    Args:
+        model_id: The model ID from the request, or None for server default.
+
+    Returns:
+        Configured LLMService instance.
+
+    Raises:
+        HTTPException: If the model is unknown or its API key is not configured.
+    """
+    if model_id is None:
+        return LLMService()
+
+    provider = MODEL_TO_PROVIDER.get(model_id)
+    if provider is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Unknown model: {model_id}. "
+                f"Available: {list(MODEL_TO_PROVIDER.keys())}"
+            ),
+        )
+
+    api_keys = {
+        "anthropic": settings.anthropic_api_key,
+        "openai": settings.openai_api_key,
+    }
+    if not api_keys.get(provider):
+        provider_names = {"anthropic": "Anthropic", "openai": "OpenAI"}
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"The {provider_names[provider]} API key is not configured. "
+            f"Please set the API key in the server environment to use this model.",
+        )
+
+    return LLMService(provider=provider, model=model_id)
 
 
 def _require_user(user: User | None) -> User:
@@ -121,8 +164,12 @@ async def create_chat(
                 {"role": msg.role.value, "content": msg.content}
             )
 
+    # Resolve LLM service from requested model
+    llm_service = _resolve_llm_service(request.model_id)
+    model_used = llm_service.model
+
     # Use RAG engine for streaming answer
-    rag_engine = RAGEngine()
+    rag_engine = RAGEngine(llm=llm_service)
     stream_gen, sources = await rag_engine.answer_stream(
         question=request.question,
         conversation_history=conversation_history if conversation_history else None,
@@ -166,7 +213,7 @@ async def create_chat(
                 conversation_id=conversation.id,
                 role=MessageRole.ASSISTANT,
                 content=full_answer,
-                metadata_={"sources": source_refs},
+                metadata_={"sources": source_refs, "model": model_used},
             )
             db.add(assistant_message)
             await db.flush()
@@ -185,6 +232,7 @@ async def create_chat(
                     "type": "done",
                     "conversation_id": str(conversation.id),
                     "message_id": str(assistant_message.id),
+                    "model": model_used,
                 }
             )
             yield f"data: {done_data}\n\n"
