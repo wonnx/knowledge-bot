@@ -1,8 +1,7 @@
 """Celery async tasks for data source synchronization.
 
 Defines background tasks for periodic and manual synchronization
-of external data sources. Includes mock task infrastructure for
-development and testing without a real Celery broker.
+of external data sources.
 """
 
 import logging
@@ -10,10 +9,13 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from app.ingestion.base import SyncResult
+from app.ingestion.base import BaseIngester, SyncResult
 from app.ingestion.chunker import DocumentChunker
 from app.ingestion.confluence import ConfluenceIngester
 from app.ingestion.embedder import DocumentEmbedder
+from app.ingestion.github import GitHubIngester
+from app.ingestion.jira import JiraIngester
+from app.ingestion.slack import SlackIngester
 from app.models.source import SourceType
 from app.services.cache import CacheService
 from app.services.vector_store import VectorStoreService
@@ -26,7 +28,7 @@ def _get_ingester(
     config: dict[str, Any],
     vector_store: VectorStoreService | None = None,
     cache: CacheService | None = None,
-) -> ConfluenceIngester:
+) -> BaseIngester:
     """Create an ingester instance for the given source type.
 
     Factory function that instantiates the appropriate ingester
@@ -46,12 +48,43 @@ def _get_ingester(
     """
     chunker = DocumentChunker()
     embedder = DocumentEmbedder(cache=cache)
-    vs = vector_store or VectorStoreService(mock=True)
+    vs = vector_store or VectorStoreService()
 
     if source_type == SourceType.CONFLUENCE:
         return ConfluenceIngester(
-            base_url=config.get("base_url", "https://example.atlassian.net"),
+            base_url=config.get("base_url"),
             space_keys=config.get("space_keys"),
+            api_token=config.get("api_token"),
+            username=config.get("username"),
+            chunker=chunker,
+            embedder=embedder,
+            vector_store=vs,
+        )
+
+    if source_type == SourceType.JIRA:
+        return JiraIngester(
+            base_url=config.get("base_url"),
+            project_keys=config.get("project_keys"),
+            api_token=config.get("api_token"),
+            username=config.get("username"),
+            chunker=chunker,
+            embedder=embedder,
+            vector_store=vs,
+        )
+
+    if source_type == SourceType.SLACK:
+        return SlackIngester(
+            channel_ids=config.get("channel_ids"),
+            bot_token=config.get("bot_token"),
+            chunker=chunker,
+            embedder=embedder,
+            vector_store=vs,
+        )
+
+    if source_type == SourceType.GITHUB:
+        return GitHubIngester(
+            repo_names=config.get("repo_names"),
+            token=config.get("token"),
             chunker=chunker,
             embedder=embedder,
             vector_store=vs,
@@ -70,27 +103,16 @@ async def sync_source(
 ) -> dict[str, Any]:
     """Synchronize a specific data source.
 
-    Fetches new/updated documents from the source, chunks them,
-    generates embeddings, and stores them in the vector database.
-    Creates a SyncLog-compatible result dictionary for status tracking.
-
     Args:
         source_id: Unique identifier of the data source to sync.
         source_type: Type of the data source.
         config: Source-specific configuration dictionary.
-        last_synced_at: ISO 8601 timestamp of the last sync for
-            incremental sync support. If None, performs a full sync.
+        last_synced_at: ISO 8601 timestamp of the last sync.
         vector_store: Optional vector store service instance.
         cache: Optional cache service instance.
 
     Returns:
-        Dictionary with sync results compatible with SyncLog fields:
-        - source_id: The data source ID
-        - status: "completed" or "failed"
-        - documents_count: Number of documents processed
-        - started_at: ISO 8601 timestamp of sync start
-        - finished_at: ISO 8601 timestamp of sync end
-        - error: Error message if failed, None otherwise
+        Dictionary with sync results compatible with SyncLog fields.
     """
     logger.info(
         "Starting sync for source_id=%s, type=%s",
@@ -158,16 +180,8 @@ async def sync_all(
 ) -> list[dict[str, Any]]:
     """Synchronize all enabled data sources.
 
-    Iterates over a list of source configurations and runs sync_source
-    for each enabled source. Collects results for all sources.
-
     Args:
-        sources: List of source dictionaries, each containing:
-            - id: Source ID string
-            - source_type: SourceType enum value
-            - config: Source configuration dictionary
-            - enabled: Whether the source is active
-            - last_synced_at: Optional ISO 8601 timestamp of last sync
+        sources: List of source dictionaries.
         vector_store: Optional shared vector store service instance.
         cache: Optional shared cache service instance.
 

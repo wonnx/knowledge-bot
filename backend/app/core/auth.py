@@ -1,12 +1,14 @@
 """Authentication utilities for Google OAuth and JWT token management.
 
-Provides mock Google OAuth token verification, JWT access/refresh token
+Provides real Google OAuth token verification, JWT access/refresh token
 generation and validation, and login helper functions.
 """
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
 from jose import JWTError, jwt
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -49,42 +51,38 @@ class TokenPair(BaseModel):
     token_type: str = "bearer"
 
 
-async def verify_google_token(id_token: str) -> GoogleUserInfo:
+async def verify_google_token(token: str) -> GoogleUserInfo:
     """Verify a Google OAuth ID token and extract user information.
 
-    This is a mock implementation that simulates Google token verification.
-    In production, this would call Google's tokeninfo endpoint or use
-    the google-auth library to verify the token cryptographically.
+    Uses the google-auth library to cryptographically verify the token
+    against Google's public keys.
 
     Args:
-        id_token: The Google OAuth ID token string.
+        token: The Google OAuth ID token string.
 
     Returns:
         GoogleUserInfo with the user's Google profile data.
 
     Raises:
-        ValueError: If the token is invalid or empty.
+        ValueError: If the token is invalid, expired, or empty.
     """
-    if not id_token or not id_token.strip():
+    if not token or not token.strip():
         raise ValueError("Invalid Google ID token")
 
-    # Mock implementation: parse token as "mock-{email}" or return default
-    if id_token.startswith("mock-"):
-        email = id_token[5:]  # strip "mock-" prefix
-        name = email.split("@")[0].replace(".", " ").title()
-        return GoogleUserInfo(
-            sub=f"google-{email}",
-            email=email,
-            name=name,
-            picture=f"https://ui-avatars.com/api/?name={name}",
+    try:
+        idinfo = google_id_token.verify_oauth2_token(
+            token,
+            google_requests.Request(),
+            settings.google_client_id,
         )
+    except Exception as e:
+        raise ValueError(f"Invalid Google ID token: {e}") from e
 
-    # Default mock user for any other token
     return GoogleUserInfo(
-        sub="google-mock-user-12345",
-        email="user@example.com",
-        name="Mock User",
-        picture="https://ui-avatars.com/api/?name=Mock+User",
+        sub=idinfo["sub"],
+        email=idinfo["email"],
+        name=idinfo.get("name", ""),
+        picture=idinfo.get("picture"),
     )
 
 
@@ -254,5 +252,14 @@ async def login_with_google(
         ValueError: If the Google token is invalid.
     """
     google_info = await verify_google_token(id_token)
+
+    # Restrict login to allowed email domain if configured
+    if settings.allowed_email_domain:
+        domain = google_info.email.split("@")[-1]
+        if domain != settings.allowed_email_domain:
+            raise ValueError(
+                f"Only @{settings.allowed_email_domain} accounts are allowed."
+            )
+
     user = await find_or_create_user(db, google_info)
     return create_token_pair(user)

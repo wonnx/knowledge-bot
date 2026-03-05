@@ -103,7 +103,7 @@ class BaseIngester(ABC):
         self.collection_name = collection_name
         self.chunker = chunker or _Chunker()
         self.embedder = embedder or _Embedder()
-        self.vector_store = vector_store or _VectorStore(mock=True)
+        self.vector_store = vector_store or _VectorStore()
 
     @abstractmethod
     async def fetch_documents(

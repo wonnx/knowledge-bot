@@ -1,13 +1,13 @@
 """Embedding generation for document chunks.
 
-Creates vector embeddings from text chunks. Uses a mock implementation
-that generates deterministic random vectors for development and testing.
+Creates vector embeddings from text chunks using the OpenAI embeddings API.
 Supports content hash-based caching to skip re-embedding unchanged documents.
 """
 
 import hashlib
 import logging
-import random
+
+from openai import AsyncOpenAI
 
 from app.core.config import settings
 from app.ingestion.base import Document
@@ -34,30 +34,12 @@ def _content_hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def _generate_mock_embedding(content: str, dimension: int) -> list[float]:
-    """Generate a deterministic mock embedding vector.
-
-    Uses the content hash as a random seed so that the same content
-    always produces the same vector. This makes tests reproducible.
-
-    Args:
-        content: Text content to generate an embedding for.
-        dimension: Dimensionality of the output vector.
-
-    Returns:
-        List of floats representing the mock embedding.
-    """
-    seed = int(hashlib.md5(content.encode("utf-8")).hexdigest(), 16) % (2**32)
-    rng = random.Random(seed)
-    return [rng.gauss(0, 1) for _ in range(dimension)]
-
-
 class DocumentEmbedder:
     """Generates vector embeddings for document chunks.
 
-    Uses a mock implementation that generates deterministic random vectors
-    based on content hashes. Supports content hash-based caching via
-    CacheService to skip re-embedding documents whose content has not changed.
+    Uses the OpenAI embeddings API. Supports content hash-based caching
+    via CacheService to skip re-embedding documents whose content has
+    not changed.
 
     Attributes:
         model: The embedding model identifier.
@@ -85,13 +67,13 @@ class DocumentEmbedder:
         self.dimension = dimension
         self.cache = cache
         self.batch_size = batch_size
+        self._client = AsyncOpenAI(api_key=settings.openai_api_key)
 
     async def embed(self, documents: list[Document]) -> list[list[float]]:
         """Generate embeddings for a list of documents.
 
         Processes documents in batches and uses content hash caching
-        to avoid re-embedding unchanged documents. For cached documents,
-        the previously generated embedding is returned.
+        to avoid re-embedding unchanged documents.
 
         Args:
             documents: Documents to embed.
@@ -125,8 +107,8 @@ class DocumentEmbedder:
         """Generate embeddings for a batch of documents.
 
         Checks the cache for each document's content hash. For cache
-        hits, uses the cached embedding. For cache misses, generates
-        a new mock embedding and stores it in the cache.
+        hits, uses the cached embedding. For cache misses, calls the
+        OpenAI API and stores results in the cache.
 
         Args:
             documents: Batch of documents to embed.
@@ -134,13 +116,15 @@ class DocumentEmbedder:
         Returns:
             List of embedding vectors for the batch.
         """
-        results: list[list[float]] = []
+        results: list[list[float] | None] = [None] * len(documents)
+        uncached_indices: list[int] = []
+        uncached_texts: list[str] = []
 
-        for doc in documents:
+        # Check cache for each document
+        for i, doc in enumerate(documents):
             content_hash = _content_hash(doc.content)
             cache_key = f"embedding:{self.model}:{content_hash}"
 
-            # Check cache
             cached = None
             if self.cache is not None:
                 cached = await self.cache.get_json(cache_key)
@@ -151,16 +135,28 @@ class DocumentEmbedder:
                     doc.doc_id,
                     content_hash[:12],
                 )
-                results.append(cached)
+                results[i] = cached
             else:
-                # Generate mock embedding
-                embedding = _generate_mock_embedding(
-                    doc.content,
-                    self.dimension,
-                )
+                uncached_indices.append(i)
+                uncached_texts.append(doc.content)
+
+        # Call OpenAI API for uncached documents
+        if uncached_texts:
+            response = await self._client.embeddings.create(
+                input=uncached_texts,
+                model=self.model,
+            )
+
+            for j, item in enumerate(response.data):
+                idx = uncached_indices[j]
+                embedding = item.embedding
+                results[idx] = embedding
 
                 # Store in cache
                 if self.cache is not None:
+                    doc = documents[idx]
+                    content_hash = _content_hash(doc.content)
+                    cache_key = f"embedding:{self.model}:{content_hash}"
                     await self.cache.set_json(
                         cache_key,
                         embedding,
@@ -168,19 +164,14 @@ class DocumentEmbedder:
                     )
 
                 logger.debug(
-                    "Generated embedding for doc_id=%s (hash=%s)",
-                    doc.doc_id,
-                    content_hash[:12],
+                    "Generated embedding for doc_id=%s",
+                    documents[idx].doc_id,
                 )
-                results.append(embedding)
 
-        return results
+        return [r for r in results if r is not None]
 
     async def embed_single(self, text: str) -> list[float]:
         """Generate an embedding for a single text string.
-
-        Convenience method for embedding a single piece of text
-        without wrapping it in a Document.
 
         Args:
             text: Text to embed.

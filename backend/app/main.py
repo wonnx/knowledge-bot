@@ -4,6 +4,7 @@ Initializes the FastAPI app with lifespan management, CORS middleware,
 health check endpoint, and API router registration.
 """
 
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -12,14 +13,16 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import admin, auth, chat, models, search, sources
 from app.core.config import settings
+from app.services.cache import CacheService
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage application startup and shutdown lifecycle.
 
-    Performs initialization on startup (database connections, service clients)
-    and cleanup on shutdown.
+    Verifies Redis connectivity on startup and cleans up on shutdown.
 
     Args:
         app: The FastAPI application instance.
@@ -28,14 +31,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         None after startup initialization completes.
     """
     # Startup
-    # TODO: Initialize database connection pool
-    # TODO: Initialize Redis client
-    # TODO: Initialize Qdrant client
+    cache = CacheService()
+    try:
+        await cache.set("health:ping", "pong", ttl=60)
+        logger.info("Redis connection verified.")
+    except Exception as e:
+        logger.warning("Redis connection check failed: %s", e)
+
     yield
+
     # Shutdown
-    # TODO: Close database connection pool
-    # TODO: Close Redis client
-    # TODO: Close Qdrant client
+    try:
+        await cache.close()
+        logger.info("Redis connection closed.")
+    except Exception:
+        pass
 
 
 app = FastAPI(

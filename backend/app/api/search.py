@@ -52,9 +52,9 @@ async def search_documents(
             detail="Authentication required",
         )
 
-    # Initialize services (mock mode)
+    # Initialize services
     embedder = DocumentEmbedder()
-    vector_store = VectorStoreService(mock=True)
+    vector_store = VectorStoreService()
 
     # Embed the query
     query_vector = await embedder.embed_single(q)

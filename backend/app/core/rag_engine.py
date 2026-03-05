@@ -207,10 +207,10 @@ class RAGEngine:
             collections: List of collection names to search across.
                 Defaults to DEFAULT_COLLECTIONS.
         """
-        self.vector_store = vector_store or VectorStoreService(mock=True)
+        self.vector_store = vector_store or VectorStoreService()
         self.llm = llm or LLMService()
         self.embedder = embedder or DocumentEmbedder()
-        self.cache = cache or CacheService(mock=True)
+        self.cache = cache or CacheService()
         self.top_k = top_k if top_k is not None else settings.rag_top_k
         self.collections = collections or list(DEFAULT_COLLECTIONS)
 

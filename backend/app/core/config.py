@@ -62,7 +62,7 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file="../.env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -89,6 +89,7 @@ class Settings(BaseSettings):
 
     google_client_id: str = ""
     google_client_secret: str = ""
+    allowed_email_domain: str = ""  # e.g., "blissoo.com" to restrict login
 
     # LLM & Embedding API Keys
     anthropic_api_key: str = ""

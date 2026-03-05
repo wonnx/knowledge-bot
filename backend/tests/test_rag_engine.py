@@ -19,19 +19,21 @@ from app.core.rag_engine import (
 from app.ingestion.base import Document
 from app.ingestion.embedder import EMBEDDING_DIMENSION, DocumentEmbedder
 from app.services.cache import CacheService
-from app.services.llm import MOCK_RESPONSE, LLMService
+from app.services.llm import LLMService
+
+from .conftest import TEST_LLM_RESPONSE
 from app.services.vector_store import SearchResult, VectorStoreService
 
 
 @pytest.fixture
 def vector_store() -> VectorStoreService:
-    """Create a mock vector store service."""
-    return VectorStoreService(mock=True)
+    """Create a vector store service (uses in-memory Qdrant via conftest)."""
+    return VectorStoreService()
 
 
 @pytest.fixture
 def llm() -> LLMService:
-    """Create a mock LLM service."""
+    """Create an LLM service (uses mock clients via conftest)."""
     return LLMService()
 
 
@@ -43,8 +45,8 @@ def embedder() -> DocumentEmbedder:
 
 @pytest.fixture
 def cache() -> CacheService:
-    """Create a mock cache service."""
-    return CacheService(mock=True)
+    """Create a cache service (uses FakeRedis via conftest)."""
+    return CacheService()
 
 
 @pytest.fixture
@@ -54,7 +56,7 @@ def rag_engine(
     embedder: DocumentEmbedder,
     cache: CacheService,
 ) -> RAGEngine:
-    """Create a RAG engine with mock services."""
+    """Create a RAG engine with test services."""
     return RAGEngine(
         vector_store=vector_store,
         llm=llm,
@@ -190,19 +192,19 @@ class TestRAGEngineBasicFlow:
         assert "completion_tokens" in response.tokens_used
 
     @pytest.mark.asyncio
-    async def test_answer_uses_mock_llm(
+    async def test_answer_returns_llm_content(
         self,
         rag_engine: RAGEngine,
         vector_store: VectorStoreService,
         embedder: DocumentEmbedder,
     ) -> None:
-        """answer() should use the mock LLM and return mock content."""
+        """answer() should return LLM-generated content."""
         await _populate_collection(vector_store, embedder)
 
         response = await rag_engine.answer("What is FastAPI?")
 
         assert isinstance(response, RAGResponse)
-        assert response.answer == MOCK_RESPONSE
+        assert response.answer == TEST_LLM_RESPONSE
 
 
 class TestRAGEngineSourceFiltering:
@@ -379,9 +381,9 @@ class TestRAGEngineStreaming:
             chunks.append(chunk)
 
         assert len(chunks) > 0
-        # Reassembled text should match mock response
+        # Reassembled text should match expected LLM response
         full_text = "".join(chunks)
-        assert full_text == MOCK_RESPONSE
+        assert full_text == TEST_LLM_RESPONSE
 
     @pytest.mark.asyncio
     async def test_answer_stream_includes_sources(
@@ -444,7 +446,7 @@ class TestRAGEngineStreaming:
             chunks.append(chunk)
 
         assert len(chunks) > 0
-        assert "".join(chunks) == MOCK_RESPONSE
+        assert "".join(chunks) == TEST_LLM_RESPONSE
 
 
 class TestRAGEngineNoDocuments:
@@ -793,7 +795,7 @@ class TestRAGEngineConfiguration:
         assert engine.collections == ["my_collection"]
 
     def test_default_services_created(self) -> None:
-        """RAG engine should create default mock services when none provided."""
+        """RAG engine should create default services when none provided."""
         engine = RAGEngine()
         assert isinstance(engine.vector_store, VectorStoreService)
         assert isinstance(engine.llm, LLMService)

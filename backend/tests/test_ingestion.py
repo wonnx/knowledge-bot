@@ -1,24 +1,65 @@
 """Tests for the data ingestion pipeline.
 
-Tests the document chunker, embedder, Confluence ingester, and
-the full sync pipeline including the sync tasks.
+Tests the document chunker, embedder, and the full sync pipeline
+using mocked external services (conftest autouse fixtures).
 """
+
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from app.ingestion.base import Document, SyncResult
 from app.ingestion.chunker import DocumentChunker
-from app.ingestion.confluence import _MOCK_CONFLUENCE_PAGES, ConfluenceIngester
+from app.ingestion.confluence import ConfluenceIngester
 from app.ingestion.embedder import (
     EMBEDDING_DIMENSION,
     DocumentEmbedder,
     _content_hash,
-    _generate_mock_embedding,
 )
 from app.models.source import SourceType
 from app.services.cache import CacheService
 from app.services.vector_store import VectorStoreService
 from tasks.sync import sync_all, sync_source
+
+# Test documents used to mock fetch_documents for ingesters
+_TEST_DOCUMENTS = [
+    Document(
+        content="Getting started with the platform. This guide covers setup.",
+        metadata={
+            "title": "Getting Started Guide",
+            "url": "https://wiki.example.com/getting-started",
+            "space_key": "ENG",
+            "author": "admin",
+            "last_modified": "2026-02-15T10:00:00Z",
+            "source_type": "confluence",
+        },
+        doc_id="page-001",
+    ),
+    Document(
+        content="API reference documentation. Endpoints and authentication.",
+        metadata={
+            "title": "API Reference",
+            "url": "https://wiki.example.com/api-ref",
+            "space_key": "ENG",
+            "author": "dev",
+            "last_modified": "2026-02-20T12:00:00Z",
+            "source_type": "confluence",
+        },
+        doc_id="page-002",
+    ),
+    Document(
+        content="Deployment guide for production environments.",
+        metadata={
+            "title": "Deployment Guide",
+            "url": "https://wiki.example.com/deploy",
+            "space_key": "OPS",
+            "author": "ops",
+            "last_modified": "2026-01-10T08:00:00Z",
+            "source_type": "confluence",
+        },
+        doc_id="page-003",
+    ),
+]
 
 
 class TestDocumentChunker:
@@ -138,8 +179,7 @@ class TestDocumentChunker:
         ]
         chunks = chunker.split_many(docs)
 
-        assert len(chunks) >= 2  # At least one chunk per document
-        # Check we have chunks from both documents
+        assert len(chunks) >= 2
         parent_ids = {c.metadata["parent_doc_id"] for c in chunks}
         assert "doc-a" in parent_ids
         assert "doc-b" in parent_ids
@@ -147,7 +187,6 @@ class TestDocumentChunker:
     def test_default_settings(self) -> None:
         """Default chunker should use settings values."""
         chunker = DocumentChunker()
-        # These come from the default settings
         assert chunker.chunk_size > 0
         assert chunker.chunk_overlap >= 0
         assert chunker.chunk_overlap < chunker.chunk_size
@@ -169,8 +208,8 @@ class TestDocumentEmbedder:
 
     @pytest.fixture
     def cache(self) -> CacheService:
-        """Create a mock cache service."""
-        return CacheService(mock=True)
+        """Create a cache service for embedding tests."""
+        return CacheService()
 
     @pytest.fixture
     def cached_embedder(self, cache: CacheService) -> DocumentEmbedder:
@@ -237,10 +276,7 @@ class TestDocumentEmbedder:
         """Embedding should be cached and retrieved on subsequent calls."""
         doc = Document(content="Cache test content", doc_id="doc1")
 
-        # First call - should generate and cache
         emb1 = await cached_embedder.embed([doc])
-
-        # Second call - should use cache
         emb2 = await cached_embedder.embed([doc])
 
         assert emb1[0] == emb2[0]
@@ -253,7 +289,6 @@ class TestDocumentEmbedder:
         doc = Document(content="Key test", doc_id="doc1")
         await cached_embedder.embed([doc])
 
-        # Verify cache has an entry
         content_hash = _content_hash("Key test")
         cache_key = f"embedding:{cached_embedder.model}:{content_hash}"
         cached_value = await cache.get_json(cache_key)
@@ -288,98 +323,41 @@ class TestDocumentEmbedder:
         """Different content should produce different hashes."""
         assert _content_hash("hello") != _content_hash("world")
 
-    def test_generate_mock_embedding_deterministic(self) -> None:
-        """Mock embedding should be deterministic for same content."""
-        emb1 = _generate_mock_embedding("test", 10)
-        emb2 = _generate_mock_embedding("test", 10)
-        assert emb1 == emb2
-
-    def test_generate_mock_embedding_correct_dimension(self) -> None:
-        """Mock embedding should have the specified dimension."""
-        emb = _generate_mock_embedding("test", 100)
-        assert len(emb) == 100
-
     def test_custom_dimension(self) -> None:
         """Embedder should accept custom dimensions."""
         embedder = DocumentEmbedder(dimension=768)
         assert embedder.dimension == 768
 
 
-class TestConfluenceIngester:
-    """Tests for the ConfluenceIngester class."""
+class TestConfluenceIngesterPipeline:
+    """Tests for the Confluence ingester sync pipeline.
+
+    Uses mocked fetch_documents to test the pipeline orchestration
+    (fetch -> chunk -> embed -> upsert) without real HTTP calls.
+    """
 
     @pytest.fixture
     def vector_store(self) -> VectorStoreService:
-        """Create a mock vector store."""
-        return VectorStoreService(mock=True)
+        """Create a vector store service (in-memory Qdrant)."""
+        return VectorStoreService()
 
     @pytest.fixture
     def cache(self) -> CacheService:
-        """Create a mock cache service."""
-        return CacheService(mock=True)
+        """Create a cache service (FakeRedis)."""
+        return CacheService()
 
     @pytest.fixture
     def ingester(
         self, vector_store: VectorStoreService, cache: CacheService
     ) -> ConfluenceIngester:
-        """Create a ConfluenceIngester with mock services."""
-        return ConfluenceIngester(
+        """Create a ConfluenceIngester with mocked fetch_documents."""
+        ing = ConfluenceIngester(
             chunker=DocumentChunker(chunk_size=500, chunk_overlap=50),
             embedder=DocumentEmbedder(cache=cache),
             vector_store=vector_store,
         )
-
-    @pytest.mark.asyncio
-    async def test_fetch_all_pages(self, ingester: ConfluenceIngester) -> None:
-        """fetch_documents() without filters should return all mock pages."""
-        documents = await ingester.fetch_documents()
-
-        assert len(documents) == len(_MOCK_CONFLUENCE_PAGES)
-        assert all(isinstance(d, Document) for d in documents)
-
-    @pytest.mark.asyncio
-    async def test_fetch_with_space_filter(
-        self, vector_store: VectorStoreService, cache: CacheService
-    ) -> None:
-        """fetch_documents() should filter by space keys."""
-        ingester = ConfluenceIngester(
-            space_keys=["ENG"],
-            chunker=DocumentChunker(),
-            embedder=DocumentEmbedder(cache=cache),
-            vector_store=vector_store,
-        )
-        documents = await ingester.fetch_documents()
-
-        assert len(documents) > 0
-        assert all(d.metadata["space_key"] == "ENG" for d in documents)
-
-    @pytest.mark.asyncio
-    async def test_fetch_incremental_sync(self, ingester: ConfluenceIngester) -> None:
-        """fetch_documents() with since parameter should filter by date."""
-        # Use a timestamp that excludes older pages
-        since = "2026-01-01T00:00:00Z"
-        documents = await ingester.fetch_documents(since=since)
-
-        assert len(documents) > 0
-        assert len(documents) < len(_MOCK_CONFLUENCE_PAGES)
-        # All returned documents should be modified after the since timestamp
-        for doc in documents:
-            assert doc.metadata["last_modified"] > since
-
-    @pytest.mark.asyncio
-    async def test_document_metadata(self, ingester: ConfluenceIngester) -> None:
-        """Fetched documents should have complete metadata."""
-        documents = await ingester.fetch_documents()
-
-        for doc in documents:
-            assert "title" in doc.metadata
-            assert "url" in doc.metadata
-            assert "space_key" in doc.metadata
-            assert "author" in doc.metadata
-            assert "last_modified" in doc.metadata
-            assert doc.metadata["source_type"] == "confluence"
-            assert doc.doc_id != ""
-            assert doc.content != ""
+        ing.fetch_documents = AsyncMock(return_value=list(_TEST_DOCUMENTS))
+        return ing
 
     @pytest.mark.asyncio
     async def test_get_last_sync_cursor_initially_none(
@@ -388,17 +366,6 @@ class TestConfluenceIngester:
         """get_last_sync_cursor should return None before first sync."""
         cursor = await ingester.get_last_sync_cursor()
         assert cursor is None
-
-    @pytest.mark.asyncio
-    async def test_get_last_sync_cursor_updated_after_fetch(
-        self, ingester: ConfluenceIngester
-    ) -> None:
-        """get_last_sync_cursor should return a timestamp after fetch."""
-        await ingester.fetch_documents()
-        cursor = await ingester.get_last_sync_cursor()
-
-        assert cursor is not None
-        assert isinstance(cursor, str)
 
     @pytest.mark.asyncio
     async def test_full_sync_pipeline(
@@ -411,7 +378,7 @@ class TestConfluenceIngester:
 
         assert isinstance(result, SyncResult)
         assert result.success
-        assert result.documents_fetched > 0
+        assert result.documents_fetched == len(_TEST_DOCUMENTS)
         assert result.chunks_created > 0
         assert result.vectors_upserted > 0
         assert result.started_at is not None
@@ -449,19 +416,53 @@ class TestConfluenceIngester:
         assert result.success
         assert result.vectors_upserted > 0
 
+    @pytest.mark.asyncio
+    async def test_sync_with_empty_documents(
+        self,
+        vector_store: VectorStoreService,
+        cache: CacheService,
+    ) -> None:
+        """sync() with no documents should succeed with zero counts."""
+        ingester = ConfluenceIngester(
+            chunker=DocumentChunker(),
+            embedder=DocumentEmbedder(cache=cache),
+            vector_store=vector_store,
+        )
+        ingester.fetch_documents = AsyncMock(return_value=[])
+
+        result = await ingester.sync()
+
+        assert result.success
+        assert result.documents_fetched == 0
+        assert result.chunks_created == 0
+        assert result.vectors_upserted == 0
+
 
 class TestSyncTasks:
     """Tests for the sync task functions."""
 
     @pytest.fixture
     def vector_store(self) -> VectorStoreService:
-        """Create a mock vector store."""
-        return VectorStoreService(mock=True)
+        """Create a vector store service."""
+        return VectorStoreService()
 
     @pytest.fixture
     def cache(self) -> CacheService:
-        """Create a mock cache service."""
-        return CacheService(mock=True)
+        """Create a cache service."""
+        return CacheService()
+
+    @pytest.fixture(autouse=True)
+    def _mock_ingester_fetch(self):
+        """Mock fetch_documents on all ingesters to return test documents."""
+        with (
+            patch.object(
+                ConfluenceIngester,
+                "fetch_documents",
+                new_callable=AsyncMock,
+                return_value=list(_TEST_DOCUMENTS),
+            ),
+        ):
+            yield
 
     @pytest.mark.asyncio
     async def test_sync_source_confluence(
@@ -502,27 +503,7 @@ class TestSyncTasks:
         )
 
         assert result["status"] == "completed"
-        # Should have fewer documents than full sync
         assert result["documents_count"] >= 0
-
-    @pytest.mark.asyncio
-    async def test_sync_source_unsupported_type(
-        self,
-        vector_store: VectorStoreService,
-        cache: CacheService,
-    ) -> None:
-        """sync_source with unsupported type should return failed status."""
-        result = await sync_source(
-            source_id="test-source-002",
-            source_type=SourceType.SLACK,
-            config={},
-            vector_store=vector_store,
-            cache=cache,
-        )
-
-        assert result["status"] == "failed"
-        assert result["error"] is not None
-        assert "Unsupported" in result["error"]
 
     @pytest.mark.asyncio
     async def test_sync_all_multiple_sources(
