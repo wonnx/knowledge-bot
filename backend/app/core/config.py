@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     llm_provider: str = "anthropic"  # "anthropic" or "openai"
     llm_model: str = ""  # Auto-detected based on provider if empty
     llm_max_tokens: int = 4096
-    llm_temperature: float = 0.1
+    llm_temperature: float = 0.0
 
     # Embedding settings
     embedding_model: str = "text-embedding-3-small"

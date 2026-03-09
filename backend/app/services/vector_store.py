@@ -14,9 +14,13 @@ from qdrant_client.models import (
     Distance,
     FieldCondition,
     Filter,
+    MatchText,
     MatchValue,
+    PayloadSchemaType,
     PointIdsList,
     PointStruct,
+    TextIndexParams,
+    TokenizerType,
     VectorParams,
 )
 
@@ -80,6 +84,39 @@ class VectorStoreService:
         except ValueError:
             return str(uuid.uuid5(VectorStoreService._UUID_NAMESPACE, string_id))
 
+    def _ensure_text_index(self, collection: str, field: str) -> None:
+        """Create a text index on a payload field if it doesn't exist.
+
+        Args:
+            collection: Collection name.
+            field: Payload field to index.
+        """
+        try:
+            self._client.create_payload_index(
+                collection_name=collection,
+                field_name=field,
+                field_schema=TextIndexParams(
+                    type="text",
+                    tokenizer=TokenizerType.WORD,
+                    min_token_len=1,
+                    max_token_len=30,
+                    lowercase=True,
+                ),
+            )
+            logger.debug("Created text index on '%s.%s'", collection, field)
+        except Exception:
+            # Index may already exist — safe to ignore
+            pass
+
+    async def ensure_text_indexes(self) -> None:
+        """Ensure text indexes exist on all known collections.
+
+        Safe to call multiple times — skips if index already exists.
+        """
+        for collection in ["confluence", "jira", "slack", "github"]:
+            if self._client.collection_exists(collection_name=collection):
+                self._ensure_text_index(collection, "title")
+
     async def create_collection(
         self,
         name: str,
@@ -104,6 +141,8 @@ class VectorStoreService:
                 distance=Distance.COSINE,
             ),
         )
+        # Create text index on title field for keyword search
+        self._ensure_text_index(name, "title")
         logger.info(
             "Created collection '%s' with vector_size=%d", name, vector_size
         )
@@ -229,6 +268,50 @@ class VectorStoreService:
                 payload=point.payload or {},
             )
             for point in results.points
+        ]
+
+    async def scroll_by_keyword(
+        self,
+        collection: str,
+        field: str,
+        keyword: str,
+        limit: int = 10,
+    ) -> list[SearchResult]:
+        """Search documents by keyword match on a payload text field.
+
+        Uses Qdrant's full-text match to find documents where the field
+        contains the keyword substring.
+
+        Args:
+            collection: Name of the collection to search.
+            field: Payload field name to match against.
+            keyword: Keyword to search for.
+            limit: Maximum number of results.
+
+        Returns:
+            List of SearchResult objects with score set to 1.0.
+        """
+        if not self._client.collection_exists(collection_name=collection):
+            return []
+
+        scroll_filter = Filter(
+            must=[FieldCondition(key=field, match=MatchText(text=keyword))]
+        )
+
+        points, _ = self._client.scroll(
+            collection_name=collection,
+            scroll_filter=scroll_filter,
+            limit=limit,
+            with_payload=True,
+        )
+
+        return [
+            SearchResult(
+                id=str(point.id),
+                score=1.0,
+                payload=point.payload or {},
+            )
+            for point in points
         ]
 
     async def delete(

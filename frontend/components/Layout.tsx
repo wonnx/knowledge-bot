@@ -7,10 +7,10 @@
  * along with a logout button. The sidebar can be toggled on mobile.
  */
 
-import { clearTokens } from "@/lib/auth";
+import { clearTokens, getUserRole } from "@/lib/auth";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -26,6 +26,11 @@ export default function Layout({ children }: LayoutProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const role = useMemo(() => getUserRole(), []);
+  const navItems = useMemo(
+    () => NAV_ITEMS.filter((item) => item.href !== "/admin" || role === "admin"),
+    [role]
+  );
 
   function handleLogout() {
     clearTokens();
@@ -66,7 +71,7 @@ export default function Layout({ children }: LayoutProps) {
         </div>
 
         <nav className="mt-4 space-y-1 px-3">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const isActive = pathname.startsWith(item.href);
             return (
               <Link

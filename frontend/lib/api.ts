@@ -263,6 +263,17 @@ export async function getConversation(
   return response.json();
 }
 
+/**
+ * Delete a conversation and all its messages.
+ */
+export async function deleteConversation(id: string): Promise<void> {
+  const response = await fetchWithAuth(`/api/chat/history/${id}`, {
+    method: "DELETE",
+  });
+  if (!response.ok)
+    throw new Error(`Failed to delete conversation: ${response.status}`);
+}
+
 // =============================================================================
 // Search API
 // =============================================================================

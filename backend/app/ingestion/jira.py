@@ -148,7 +148,7 @@ class JiraIngester(BaseIngester):
                     elif isinstance(description, dict):
                         desc_text = self._extract_adf_text(description)
 
-                    content = f"{summary}\n\n{desc_text}".strip()
+                    content = f"{issue_key} {summary}\n\n{desc_text}".strip()
                     if not content:
                         continue
 

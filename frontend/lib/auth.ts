@@ -48,3 +48,28 @@ export function clearTokens(): void {
 export function isAuthenticated(): boolean {
   return getAccessToken() !== null;
 }
+
+/**
+ * Decode the JWT payload without verification (client-side only).
+ */
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const payload = atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"));
+    return JSON.parse(payload);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Get the current user's role from the stored access token.
+ * Returns "user" | "admin" | null.
+ */
+export function getUserRole(): string | null {
+  const token = getAccessToken();
+  if (!token) return null;
+  const payload = decodeJwtPayload(token);
+  return (payload?.role as string) ?? null;
+}

@@ -371,3 +371,39 @@ async def get_conversation(
         updated_at=conversation.updated_at,
         messages=messages,
     )
+
+
+@router.delete("/history/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_conversation(
+    conversation_id: uuid.UUID,
+    current_user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    """Delete a conversation and all its messages.
+
+    Args:
+        conversation_id: Unique identifier of the conversation.
+        current_user: The authenticated user.
+        db: Async database session.
+
+    Raises:
+        HTTPException: If the user is not authenticated or the conversation
+            is not found.
+    """
+    user = _require_user(current_user)
+
+    stmt = select(Conversation).where(
+        Conversation.id == conversation_id,
+        Conversation.user_id == user.id,
+    )
+    result = await db.execute(stmt)
+    conversation = result.scalar_one_or_none()
+
+    if conversation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation not found",
+        )
+
+    await db.delete(conversation)
+    await db.flush()

@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api import admin, auth, chat, models, search, sources
 from app.core.config import settings
 from app.services.cache import CacheService
+from app.services.vector_store import VectorStoreService
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("Redis connection verified.")
     except Exception as e:
         logger.warning("Redis connection check failed: %s", e)
+
+    # Ensure text indexes on Qdrant collections for keyword search
+    try:
+        vs = VectorStoreService()
+        await vs.ensure_text_indexes()
+        logger.info("Qdrant text indexes verified.")
+    except Exception as e:
+        logger.warning("Qdrant text index check failed: %s", e)
 
     yield
 

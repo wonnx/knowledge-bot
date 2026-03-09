@@ -13,16 +13,26 @@
 import AuthGuard from "@/components/AuthGuard";
 import Layout from "@/components/Layout";
 import { getSources, getStats, getSyncLogs, triggerSync } from "@/lib/api";
+import { getUserRole } from "@/lib/auth";
 import type { Source, Stats, SyncLog } from "@/types";
-import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export default function AdminPage() {
+  const router = useRouter();
   const [stats, setStats] = useState<Stats | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
   const [syncLogs, setSyncLogs] = useState<SyncLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
+
+  // Redirect non-admin users
+  useEffect(() => {
+    if (getUserRole() !== "admin") {
+      router.replace("/chat");
+    }
+  }, [router]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -52,19 +62,70 @@ export default function AdminPage() {
     loadData();
   }, [loadData]);
 
+  // Poll sync logs until no "running" logs remain for the given source
+  const pollRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
+
+  // Cleanup intervals on unmount
+  useEffect(() => {
+    return () => {
+      Object.values(pollRef.current).forEach(clearInterval);
+    };
+  }, []);
+
   async function handleSync(sourceId: string) {
     setSyncingIds((prev) => new Set(prev).add(sourceId));
 
     try {
       await triggerSync(sourceId);
-      // Refresh data after triggering sync
+      // Refresh logs immediately
       const logsData = await getSyncLogs(0, 20);
       setSyncLogs(logsData.sync_logs);
+
+      // Start polling every 3s until this source has no "running" logs
+      if (pollRef.current[sourceId]) clearInterval(pollRef.current[sourceId]);
+      pollRef.current[sourceId] = setInterval(async () => {
+        try {
+          const [logsRes, sourcesRes] = await Promise.all([
+            getSyncLogs(0, 20),
+            getSources(),
+          ]);
+          setSyncLogs(logsRes.sync_logs);
+          setSources(sourcesRes);
+
+          const stillRunning = logsRes.sync_logs.some(
+            (log) => log.source_id === sourceId && log.status === "running"
+          );
+          if (!stillRunning) {
+            clearInterval(pollRef.current[sourceId]);
+            delete pollRef.current[sourceId];
+            setSyncingIds((prev) => {
+              const next = new Set(prev);
+              next.delete(sourceId);
+              return next;
+            });
+            // Refresh stats too
+            try {
+              const statsData = await getStats();
+              setStats(statsData);
+            } catch {
+              // non-critical
+            }
+          }
+        } catch {
+          // Polling failure — stop polling
+          clearInterval(pollRef.current[sourceId]);
+          delete pollRef.current[sourceId];
+          setSyncingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(sourceId);
+            return next;
+          });
+        }
+      }, 3000);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Sync trigger failed."
       );
-    } finally {
       setSyncingIds((prev) => {
         const next = new Set(prev);
         next.delete(sourceId);

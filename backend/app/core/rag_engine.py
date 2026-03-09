@@ -8,6 +8,7 @@ Enhanced with multi-query retrieval and RRF score fusion for better recall.
 
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 
@@ -48,6 +49,10 @@ Respond with a JSON array of 3 strings, nothing else. Example:
 
 # Default collection names to search across
 DEFAULT_COLLECTIONS = ["confluence", "jira", "slack", "github"]
+
+# Regex patterns for document ID detection
+_JIRA_KEY_PATTERN = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
+_GITHUB_ISSUE_PATTERN = re.compile(r"#(\d+)\b")
 
 # Number of results to fetch per query per collection before fusion
 _RETRIEVAL_LIMIT_PER_QUERY = 20
@@ -354,17 +359,56 @@ class RAGEngine:
         results.sort(key=lambda r: r.score, reverse=True)
         return results
 
+    async def _keyword_search(
+        self,
+        question: str,
+        target_collections: list[str],
+    ) -> list[SearchResult]:
+        """Search for documents by detected ID patterns (Jira keys, etc.).
+
+        Detects Jira issue keys (e.g. DT-34) and performs payload keyword
+        search to ensure exact ID matches are always found.
+
+        Args:
+            question: The user's question.
+            target_collections: Collections to search.
+
+        Returns:
+            List of keyword-matched SearchResult objects.
+        """
+        results: list[SearchResult] = []
+
+        # Detect Jira issue keys (e.g. DT-34, PROJ-123)
+        jira_keys = _JIRA_KEY_PATTERN.findall(question)
+        if jira_keys and ("jira" in target_collections):
+            for key in jira_keys:
+                try:
+                    hits = await self.vector_store.scroll_by_keyword(
+                        collection="jira",
+                        field="title",
+                        keyword=key,
+                        limit=5,
+                    )
+                    results.extend(hits)
+                    logger.info("Keyword search for Jira key '%s': %d hits", key, len(hits))
+                except Exception as e:
+                    logger.warning("Keyword search failed for '%s': %s", key, e)
+
+        return results
+
     async def _retrieve(
         self,
         question: str,
         source_filter: str | None = None,
     ) -> list[SearchResult]:
-        """Multi-query retrieval with RRF fusion.
+        """Multi-query retrieval with RRF fusion and keyword boosting.
 
-        1. Expand the question into multiple search queries
-        2. Embed and search each query
-        3. Fuse results using RRF
-        4. Return top_k results
+        1. Keyword search for detected document IDs (Jira keys, etc.)
+        2. Expand the question into multiple search queries
+        3. Embed and search each query
+        4. Fuse results using RRF
+        5. Boost keyword-matched results to the top
+        6. Return top_k results
 
         Args:
             question: The user's question to search for.
@@ -378,6 +422,10 @@ class RAGEngine:
             target_collections = [source_filter]
         else:
             target_collections = self.collections
+
+        # Step 0: Keyword search for exact ID matches
+        keyword_results = await self._keyword_search(question, target_collections)
+        keyword_ids = {r.id for r in keyword_results}
 
         # Step 1: Expand query
         queries = await self._expand_query(question)
@@ -401,14 +449,26 @@ class RAGEngine:
         # Step 4: Fuse with RRF
         fused = _rrf_fuse(ranked_lists)
 
+        # Step 5: Merge keyword results — prepend exact matches that aren't already in fused
+        fused_ids = {r.id for r in fused}
+        extra_keyword = [r for r in keyword_results if r.id not in fused_ids]
+        merged = extra_keyword + fused
+
+        # Also boost keyword-matched results already in fused to the top
+        if keyword_ids:
+            boosted = [r for r in merged if r.id in keyword_ids]
+            rest = [r for r in merged if r.id not in keyword_ids]
+            merged = boosted + rest
+
         logger.info(
-            "Multi-query retrieval: %d queries, %d unique results, returning top %d",
+            "Multi-query retrieval: %d queries, %d keyword hits, %d unique results, returning top %d",
             len(queries),
-            len(fused),
+            len(keyword_results),
+            len(merged),
             self.top_k,
         )
 
-        return fused[: self.top_k]
+        return merged[: self.top_k]
 
     async def answer(
         self,

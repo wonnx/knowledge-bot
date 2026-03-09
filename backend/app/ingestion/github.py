@@ -112,6 +112,12 @@ class GitHubIngester(BaseIngester):
                 )
                 documents.extend(issue_docs)
 
+                # Fetch commits
+                commit_docs = await self._fetch_commits(
+                    client, headers, repo_name, since
+                )
+                documents.extend(commit_docs)
+
         self._last_sync_cursor = datetime.now(timezone.utc).isoformat()
         logger.info("Fetched %d GitHub documents", len(documents))
         return documents
@@ -213,6 +219,93 @@ class GitHubIngester(BaseIngester):
 
             # Stop if we got fewer than requested (last page)
             if len(issues) < 100:
+                break
+            page += 1
+
+        return documents
+
+    async def _fetch_commits(
+        self,
+        client: httpx.AsyncClient,
+        headers: dict[str, str],
+        repo_name: str,
+        since: str | None,
+    ) -> list[Document]:
+        """Fetch commit history from a repository."""
+        documents: list[Document] = []
+        page = 1
+
+        while True:
+            params: dict[str, str | int] = {
+                "per_page": 100,
+                "page": page,
+            }
+            if since:
+                params["since"] = since
+
+            url = f"{GITHUB_API_BASE}/repos/{repo_name}/commits"
+            resp = await client.get(url, headers=headers, params=params)
+            if resp.status_code != 200:
+                logger.debug(
+                    "Failed to fetch commits for %s: %s",
+                    repo_name,
+                    resp.status_code,
+                )
+                break
+
+            commits = resp.json()
+            if not commits:
+                break
+
+            for commit_data in commits:
+                sha = commit_data.get("sha", "")[:7]
+                commit = commit_data.get("commit", {})
+                message = commit.get("message", "")
+                if not message.strip():
+                    continue
+
+                author_info = commit.get("author", {}) or {}
+                author_name = author_info.get("name", "")
+                author_email = author_info.get("email", "")
+                date = author_info.get("date", "")
+
+                committer_info = commit.get("committer", {}) or {}
+                committer_name = committer_info.get("name", "")
+                committer_email = committer_info.get("email", "")
+
+                # Build rich content for better search
+                content_parts = [
+                    f"Commit: {sha}",
+                    f"Repository: {repo_name}",
+                    f"Author: {author_name} <{author_email}>",
+                    f"Date: {date}",
+                    f"\n{message}",
+                ]
+                if committer_name and committer_name != author_name:
+                    content_parts.insert(
+                        3, f"Committer: {committer_name} <{committer_email}>"
+                    )
+                content = "\n".join(content_parts)
+
+                html_url = commit_data.get("html_url", "")
+
+                doc = Document(
+                    content=content,
+                    metadata={
+                        "title": f"[{repo_name}@{sha}] {message.split(chr(10))[0][:80]}",
+                        "url": html_url,
+                        "repo": repo_name,
+                        "author": author_name,
+                        "author_email": author_email,
+                        "last_modified": date,
+                        "item_type": "commit",
+                        "source_type": "github",
+                    },
+                    doc_id=f"{repo_name}@{commit_data.get('sha', '')}",
+                )
+                documents.append(doc)
+
+            if len(commits) < 100:
                 break
             page += 1
 
