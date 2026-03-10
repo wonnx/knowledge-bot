@@ -56,7 +56,7 @@ Internal knowledge-based RAG chatbot system. Integrates various data sources (Co
 ### 1. Clone & Setup
 
 ```bash
-git clone https://github.com/BLISSOO-LIMITED/knowledge-bot.git
+git clone https://github.com/wonnx/knowledge-bot.git
 cd knowledge-bot
 cp .env.example .env
 # Configure API keys in the .env file
@@ -165,4 +165,4 @@ class MySourceIngester(BaseIngester):
 
 ## License
 
-Private — All rights reserved.
+MIT License
